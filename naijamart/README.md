@@ -64,7 +64,7 @@ Or interactively inside the MySQL shell:
 ```
 
 ```sql
-SOURCE C:/Users/baruw/Downloads/genai/task/naijamart/naijamart_inventory.sql;
+SOURCE /path/to/repo/naijamart/naijamart_inventory.sql;
 ```
 
 ### Option B — MySQL Workbench
@@ -77,10 +77,16 @@ SOURCE C:/Users/baruw/Downloads/genai/task/naijamart/naijamart_inventory.sql;
 
 ## Automated Verification (`verify_sql.py`)
 
-Run static compliance checks, in-memory SQL execution assertions, constraint enforcement tests, and regenerate `query_outputs.md`:
+Run static compliance checks, in-memory SQL execution assertions, and constraint enforcement tests (read-only by default; does not modify `query_outputs.md`):
 
 ```powershell
 python naijamart/verify_sql.py
+```
+
+To regenerate `naijamart/query_outputs.md` with fresh formatted result tables:
+
+```powershell
+python naijamart/verify_sql.py --write-outputs
 ```
 
 To also execute `naijamart_inventory.sql` live against your local MySQL 8.0 server:
@@ -90,9 +96,9 @@ python naijamart/verify_sql.py --mysql --user root --password YOUR_PASSWORD --ve
 ```
 
 Supported CLI flags:
+- `--write-outputs`: Regenerate `naijamart/query_outputs.md` from verified query results (opt-in so default verification runs keep the Git working tree clean).
 - `--mysql`: Execute the `.sql` script directly through `mysql.exe` (defaults to `C:\Program Files\MySQL\MySQL Server 8.0\bin\mysql.exe` or `mysql` on `PATH`).
 - `--host`, `--port`, `--user`, `--password`, `--mysql-bin`: Customize MySQL connection settings.
-- `--no-generate`: Run checks without rewriting `query_outputs.md`.
 - `--verbose`: Print raw MySQL CLI output tables when using `--mysql`.
 
 ---

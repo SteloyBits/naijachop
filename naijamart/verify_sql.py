@@ -12,12 +12,15 @@ Validates `naijamart/naijamart_inventory.sql` against every requirement in
    dialect adapter strictly inside this verification script while keeping
    `naijamart_inventory.sql` 100% pure MySQL 8.0 syntax).
 3. Constraint enforcement tests (UNIQUE, NOT NULL, CHECK, DEFAULT, AUTO_INCREMENT).
-4. Automated generation of `naijamart/query_outputs.md` with formatted result
-   tables for every schema, SELECT, ORDER BY/LIMIT, UPDATE, and DELETE operation.
+4. Optional regeneration of `naijamart/query_outputs.md` via `--write-outputs`
+   with formatted result tables for every schema, SELECT, ORDER BY/LIMIT,
+   UPDATE, and DELETE operation (verification runs are read-only by default
+   so `query_outputs.md` is not dirtied with new timestamps).
 5. Optional live execution against MySQL 8.0 CLI via `--mysql`.
 
 Usage:
     python naijamart/verify_sql.py
+    python naijamart/verify_sql.py --write-outputs
     python naijamart/verify_sql.py --mysql --user root --password <pw>
 """
 
@@ -295,7 +298,7 @@ def render_markdown_table(headers: list[str], rows: list[tuple[Any, ...]]) -> st
 
 def run_in_memory_verification(
     statements: list[ParsedStatement],
-) -> tuple[list[str], list[dict[str, Any]]]:
+) -> tuple[list[str], list[dict[str, Any]], dict[str, int]]:
     """
     Execute all statements against an in-memory SQLite database (with minimal
     MySQL DDL adaptation) and assert exact logical behavior for every query.
@@ -309,6 +312,9 @@ def run_in_memory_verification(
     active_db: str | None = None
     original_create_table_sql = ""
     initial_row_count = 0
+    total_inserted = 0
+    total_updated = 0
+    total_deleted = 0
 
     for stmt in statements:
         sql_upper = stmt.sql.lstrip().upper()
@@ -391,6 +397,7 @@ def run_in_memory_verification(
         if sql_upper.startswith("INSERT "):
             cur.execute(stmt.sql)
             inserted_count = cur.rowcount
+            total_inserted += max(inserted_count, 0)
             conn.commit()
             initial_row_count = cur.execute("SELECT COUNT(*) FROM products;").fetchone()[0]
             if initial_row_count < 10:
@@ -453,27 +460,31 @@ def run_in_memory_verification(
 
         if sql_upper.startswith("UPDATE "):
             cur.execute(stmt.sql)
+            updated_count = cur.rowcount
+            total_updated += max(updated_count, 0)
             conn.commit()
-            if cur.rowcount != 1:
-                errors.append(f"Expected UPDATE #{stmt.index} to affect 1 row, affected {cur.rowcount}")
+            if updated_count != 1:
+                errors.append(f"Expected UPDATE #{stmt.index} to affect 1 row, affected {updated_count}")
             trace.append({
                 "stmt": stmt,
                 "kind": "dml",
-                "rowcount": cur.rowcount,
-                "summary": f"Updated {cur.rowcount} row(s).",
+                "rowcount": updated_count,
+                "summary": f"Updated {updated_count} row(s).",
             })
             continue
 
         if sql_upper.startswith("DELETE "):
             cur.execute(stmt.sql)
+            deleted_count = cur.rowcount
+            total_deleted += max(deleted_count, 0)
             conn.commit()
-            if cur.rowcount != 1:
-                errors.append(f"Expected DELETE #{stmt.index} to affect 1 row, affected {cur.rowcount}")
+            if deleted_count != 1:
+                errors.append(f"Expected DELETE #{stmt.index} to affect 1 row, affected {deleted_count}")
             trace.append({
                 "stmt": stmt,
                 "kind": "dml",
-                "rowcount": cur.rowcount,
-                "summary": f"Deleted {cur.rowcount} row(s).",
+                "rowcount": deleted_count,
+                "summary": f"Deleted {deleted_count} row(s).",
             })
             continue
 
@@ -507,8 +518,15 @@ def run_in_memory_verification(
     constraint_errors = run_constraint_checks(original_create_table_sql)
     errors.extend(constraint_errors)
 
+    stats = {
+        "inserted_rows": total_inserted,
+        "updated_rows": total_updated,
+        "deleted_rows": total_deleted,
+        "final_rows": final_count,
+    }
+
     conn.close()
-    return errors, trace
+    return errors, trace, stats
 
 
 def run_constraint_checks(mysql_create_sql: str) -> list[str]:
@@ -666,9 +684,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--user", default="root", help="MySQL username (default: root).")
     parser.add_argument("--password", default=None, help="MySQL password (passed securely via MYSQL_PWD).")
     parser.add_argument("--mysql-bin", default=None, help="Path to mysql executable.")
-    parser.add_argument("--no-generate", action="store_true", help="Skip regenerating query_outputs.md.")
+    parser.add_argument(
+        "--write-outputs",
+        action="store_true",
+        help="Regenerate naijamart/query_outputs.md from verified query results (opt-in; read-only by default).",
+    )
     parser.add_argument("--verbose", action="store_true", help="Print full MySQL stdout when using --mysql.")
     return parser.parse_args()
+
+
+def _pluralize(count: int, singular: str, plural: str | None = None) -> str:
+    word = singular if count == 1 else (plural or f"{singular}s")
+    return f"{count} {word}"
 
 
 def main() -> int:
@@ -690,15 +717,21 @@ def main() -> int:
         return 1
     print("[PASS] Static compliance checks passed (schema, constraints, queries, zero forbidden constructs).")
 
-    runtime_errors, trace = run_in_memory_verification(statements)
+    runtime_errors, trace, stats = run_in_memory_verification(statements)
     if runtime_errors:
         print("[FAIL] In-memory SQL verification failed:", file=sys.stderr)
         for err in runtime_errors:
             print(f"  - {err}", file=sys.stderr)
         return 1
-    print("[PASS] In-memory SQL execution and constraint checks passed (14 inserts -> 3 updates -> 1 delete -> 13 final rows).")
+    summary = (
+        f"{_pluralize(stats['inserted_rows'], 'insert')} -> "
+        f"{_pluralize(stats['updated_rows'], 'update')} -> "
+        f"{_pluralize(stats['deleted_rows'], 'delete')} -> "
+        f"{_pluralize(stats['final_rows'], 'final row')}"
+    )
+    print(f"[PASS] In-memory SQL execution and constraint checks passed ({summary}).")
 
-    if not args.no_generate:
+    if args.write_outputs:
         generate_query_outputs_md(trace, OUTPUT_MD)
         print(f"[PASS] Generated formatted query outputs at: {OUTPUT_MD.name}")
 

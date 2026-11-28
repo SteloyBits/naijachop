@@ -40,11 +40,13 @@ Then open [http://127.0.0.1:5500](http://127.0.0.1:5500) in your browser.
 | `GET /` | Live welcome banner in the hero header |
 | `GET /health` | Live status indicator pill (`API online` / `API Offline`) |
 | `GET /meals` | Catalog with debounced `search`, `category`, and `is_available` query filters |
+| `GET /meals/{meal_id}` | Fetches fresh meal details when opening the Edit Meal modal |
 | `POST /meals` | "Add New Meal" modal with client-side validation mirroring Pydantic rules |
-| `PUT /meals/{meal_id}` | "Edit" meal modal prefilled with current values |
+| `PUT /meals/{meal_id}` | "Edit" meal modal prefilled with fresh server values |
 | `DELETE /meals/{meal_id}` | Accessible confirmation dialog and menu removal |
 | `POST /orders` | Interactive Order Cart & Checkout sending nested `customer`, `delivery_address`, `items`, and `payment_method` |
 | `GET /orders` | Orders Management panel with `status` and `customer_email` filters |
+| `GET /orders/{order_id}` | Fetches fresh order details when opening the Edit Order modal |
 | `PUT /orders/{order_id}` | Inline status transition (`pending`, `processing`, `completed`, `cancelled`) and "Edit Details" modal |
 | `DELETE /orders/{order_id}` | Order cancellation confirming transition to `cancelled` (supports both `{ message, order }` and bare `order` responses) |
 
@@ -58,4 +60,4 @@ Switch to the **NaijaMart SQL Explorer** tab to explore:
 ## Security & Accessibility Highlights
 
 - **XSS Prevention**: All API responses, form errors, and SQL tokens are escaped via `escapeHtml()` before DOM insertion; zero inline `onclick` attributes.
-- **Accessibility**: Semantic landmarks, skip-to-content link, WCAG AA color contrast, keyboard-accessible modals (`Escape` to close, focus restoration), `aria-invalid` form validation feedback, and ARIA live regions for status updates and error toasts.
+- **Accessibility**: Semantic landmarks, skip-to-content link, WCAG AA color contrast, keyboard-accessible modals (`Escape` to close, `Tab`/`Shift+Tab` focus trap, focus restoration), `aria-invalid` form validation feedback, and ARIA live regions for status updates and error toasts.

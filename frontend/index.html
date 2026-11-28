@@ -395,7 +395,7 @@
             </div>
             <div class="kpi-card">
               <span class="kpi-label">Active Records</span>
-              <strong id="sql-kpi-records" class="kpi-value kpi-emerald">12</strong>
+              <strong id="sql-kpi-records" class="kpi-value kpi-emerald">14</strong>
             </div>
             <div class="kpi-card">
               <span class="kpi-label">Low Stock (&lt;10)</span>
@@ -445,12 +445,12 @@
                 <label for="sql-category-select">Category filter:</label>
                 <select id="sql-category-select">
                   <option value="Beverages">Beverages</option>
-                  <option value="Rice">Rice</option>
+                  <option value="Rice &amp; Grains">Rice &amp; Grains</option>
+                  <option value="Noodles">Noodles</option>
                   <option value="Electronics">Electronics</option>
                   <option value="Cooking Oil">Cooking Oil</option>
                   <option value="Household Items">Household Items</option>
                   <option value="Snacks">Snacks</option>
-                  <option value="Noodles">Noodles</option>
                 </select>
               </div>
               <button type="button" id="btn-reset-sql-data" class="btn btn-sm btn-outline">Reset Sandbox Dataset</button>
@@ -479,7 +479,7 @@
                 <pre class="sql-code-block" aria-label="MySQL query code"><code id="sql-code-display"></code></pre>
                 <div class="sql-code-footer">
                   <span id="sql-query-note" class="sql-note"></span>
-                  <span id="sql-exec-pill" class="exec-pill">12 rows returned</span>
+                  <span id="sql-exec-pill" class="exec-pill">14 rows returned</span>
                 </div>
               </div>
 
@@ -612,16 +612,19 @@
           <legend>Customer</legend>
           <div class="field">
             <label for="edit-cust-name">Name <span class="req">*</span></label>
-            <input type="text" id="edit-cust-name" required />
+            <input type="text" id="edit-cust-name" aria-describedby="err-edit-cust-name" required />
+            <span id="err-edit-cust-name" class="field-error" aria-live="polite"></span>
           </div>
           <div class="field-row-2">
             <div class="field">
               <label for="edit-cust-email">Email <span class="req">*</span></label>
-              <input type="email" id="edit-cust-email" required />
+              <input type="email" id="edit-cust-email" aria-describedby="err-edit-cust-email" required />
+              <span id="err-edit-cust-email" class="field-error" aria-live="polite"></span>
             </div>
             <div class="field">
               <label for="edit-cust-phone">Phone <span class="req">*</span></label>
-              <input type="tel" id="edit-cust-phone" required />
+              <input type="tel" id="edit-cust-phone" aria-describedby="err-edit-cust-phone" required />
+              <span id="err-edit-cust-phone" class="field-error" aria-live="polite"></span>
             </div>
           </div>
         </fieldset>
@@ -630,16 +633,19 @@
           <legend>Delivery Address</legend>
           <div class="field">
             <label for="edit-addr-street">Street <span class="req">*</span></label>
-            <input type="text" id="edit-addr-street" required />
+            <input type="text" id="edit-addr-street" aria-describedby="err-edit-addr-street" required />
+            <span id="err-edit-addr-street" class="field-error" aria-live="polite"></span>
           </div>
           <div class="field-row-2">
             <div class="field">
               <label for="edit-addr-city">City <span class="req">*</span></label>
-              <input type="text" id="edit-addr-city" required />
+              <input type="text" id="edit-addr-city" aria-describedby="err-edit-addr-city" required />
+              <span id="err-edit-addr-city" class="field-error" aria-live="polite"></span>
             </div>
             <div class="field">
               <label for="edit-addr-state">State <span class="req">*</span></label>
-              <input type="text" id="edit-addr-state" required />
+              <input type="text" id="edit-addr-state" aria-describedby="err-edit-addr-state" required />
+              <span id="err-edit-addr-state" class="field-error" aria-live="polite"></span>
             </div>
           </div>
         </fieldset>

@@ -101,12 +101,16 @@
     document.body.removeChild(helper);
   }
 
+  function sqlEscape(value) {
+    return String(value === null || value === undefined ? '' : value).replace(/'/g, "''");
+  }
+
   /**
    * Safe SQL syntax highlighter: tokenizes raw SQL and escapes every token
    * individually via escapeHtml() before wrapping in styled spans.
    */
   const SQL_KEYWORDS = new Set([
-    'CREATE', 'DATABASE', 'IF', 'NOT', 'EXISTS', 'USE', 'TABLE', 'INT',
+    'CREATE', 'DATABASE', 'DROP', 'IF', 'NOT', 'EXISTS', 'USE', 'TABLE', 'INT',
     'VARCHAR', 'TEXT', 'DECIMAL', 'TIMESTAMP', 'PRIMARY', 'KEY',
     'AUTO_INCREMENT', 'NULL', 'UNIQUE', 'DEFAULT', 'CURRENT_TIMESTAMP',
     'CHECK', 'INSERT', 'INTO', 'VALUES', 'SELECT', 'FROM', 'WHERE',
@@ -159,8 +163,12 @@
     apiBaseUrl: normalizeBaseUrl(localStorage.getItem(STORAGE_API_KEY) || 'http://127.0.0.1:8000'),
     apiOnline: false,
     meals: [],
-    allMealsCache: new Map(), // id -> meal object (for resolving order item names)
+    allMealsCache: new Map(), // id -> meal object (unfiltered catalog cache + order item names)
+    hasLoadedUnfilteredMeals: false,
     orders: [],
+    unfilteredOrdersCount: null, // Unfiltered total orders for Hero KPI
+    healthMealsCount: null,
+    healthOrdersCount: null,
     cart: [], // [{ meal_id, name, price, quantity }]
     mealFilters: {
       search: '',
@@ -347,8 +355,24 @@
   }
 
   /* ------------------------------------------------------------------------
-     5. Modal Management (Keyboard accessible, Escape + Focus Restore)
+     5. Modal Management (Keyboard accessible, Escape + Focus Trap + Restore)
      ------------------------------------------------------------------------ */
+
+  const MODAL_FOCUSABLE_SELECTOR = [
+    'a[href]',
+    'button:not([disabled])',
+    'input:not([type="hidden"]):not([disabled])',
+    'select:not([disabled])',
+    'textarea:not([disabled])',
+    '[tabindex]:not([tabindex="-1"])',
+  ].join(', ');
+
+  function getModalFocusableElements(modalEl) {
+    if (!modalEl) return [];
+    return Array.from(modalEl.querySelectorAll(MODAL_FOCUSABLE_SELECTOR)).filter(
+      (el) => !el.hidden && el.offsetParent !== null
+    );
+  }
 
   function openModal(modalEl) {
     state.lastFocusedElement = document.activeElement;
@@ -356,10 +380,10 @@
     modalEl.hidden = false;
     document.body.style.overflow = 'hidden';
 
-    const firstFocusable = modalEl.querySelector(
-      'input:not([type="hidden"]):not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(:disabled)'
-    );
-    if (firstFocusable) firstFocusable.focus();
+    const focusables = getModalFocusableElements(modalEl);
+    if (focusables.length > 0) {
+      focusables[0].focus();
+    }
   }
 
   function closeModal(modalId) {
@@ -460,10 +484,14 @@
       ]);
 
       state.apiOnline = true;
-      const healthStatus =
-        healthRes.data && typeof healthRes.data.status === 'string'
-          ? healthRes.data.status
-          : 'online';
+      const healthData = healthRes.data && typeof healthRes.data === 'object' ? healthRes.data : {};
+      const healthStatus = typeof healthData.status === 'string' ? healthData.status : 'online';
+      state.healthMealsCount = Number.isFinite(Number(healthData.meals_count))
+        ? Number(healthData.meals_count)
+        : null;
+      state.healthOrdersCount = Number.isFinite(Number(healthData.orders_count))
+        ? Number(healthData.orders_count)
+        : null;
       setHealthUi('online', `API ${healthStatus}`);
 
       if (rootRes.data && typeof rootRes.data === 'object') {
@@ -512,6 +540,14 @@
     return qs ? `/meals?${qs}` : '/meals';
   }
 
+  function hasActiveMealFilters() {
+    return Boolean(
+      state.mealFilters.search.trim() ||
+      state.mealFilters.category ||
+      state.mealFilters.is_available !== ''
+    );
+  }
+
   async function fetchMeals() {
     const path = buildMealsQueryPath();
     dom.mealsEndpointPreview.textContent = path;
@@ -522,7 +558,12 @@
       const meals = extractArrayPayload(data, 'meals');
       state.meals = meals;
 
-      // Keep cache updated with all known meals so order items can show meal names
+      // When unfiltered, replace cache completely so KPIs & order lookups mirror exact catalog;
+      // when filtered, merge returned entries without discarding cached unfiltered meals.
+      if (!hasActiveMealFilters()) {
+        state.allMealsCache = new Map();
+        state.hasLoadedUnfilteredMeals = true;
+      }
       meals.forEach((meal) => {
         if (meal && meal.id !== undefined) {
           state.allMealsCache.set(Number(meal.id), meal);
@@ -721,8 +762,31 @@
     openModal(dom.mealModal);
   }
 
-  function openEditMealModal(mealId) {
-    const meal = state.meals.find((m) => Number(m.id) === Number(mealId)) || state.allMealsCache.get(Number(mealId));
+  async function openEditMealModal(mealId) {
+    let meal = null;
+    try {
+      const { data } = await apiRequest(`/meals/${encodeURIComponent(mealId)}`);
+      if (data && data.id !== undefined) {
+        meal = data;
+        state.allMealsCache.set(Number(meal.id), meal);
+      }
+    } catch (err) {
+      if (err.status === 404) {
+        showToast('Meal Not Found', err.message, 'error');
+        await fetchMeals();
+        return;
+      }
+      meal =
+        state.meals.find((m) => Number(m.id) === Number(mealId)) ||
+        state.allMealsCache.get(Number(mealId));
+      if (meal) {
+        showToast('Using Cached Meal', 'Could not refresh meal from server; editing cached values.', 'info');
+      } else {
+        showToast('Could Not Load Meal', err.message, 'error');
+        return;
+      }
+    }
+
     if (!meal) return;
 
     clearMealFormErrors();
@@ -757,8 +821,12 @@
       setFieldError(dom.mealCategoryInput, 'err-meal-category', 'Please select a meal category.');
       valid = false;
     }
-    if (!Number.isFinite(price) || price <= 0) {
-      setFieldError(dom.mealPriceInput, 'err-meal-price', 'Price must be greater than zero (₦).');
+    if (!Number.isFinite(price) || price <= 0 || Math.round(price * 100) <= 0) {
+      setFieldError(
+        dom.mealPriceInput,
+        'err-meal-price',
+        'Price must be at least ₦0.01 (a positive 2-decimal amount).'
+      );
       valid = false;
     }
     if (!description) {
@@ -790,10 +858,22 @@
         body: JSON.stringify(payload),
       });
 
+      const savedMeal = data && data.id !== undefined
+        ? data
+        : isEdit
+          ? { id: Number(editingId), ...payload }
+          : null;
+
+      if (savedMeal && savedMeal.id !== undefined) {
+        state.allMealsCache.set(Number(savedMeal.id), savedMeal);
+        // Immediately reconcile cart against the updated meal even if an active filter hides it
+        syncCartWithMeals([savedMeal]);
+      }
+
       closeModal('meal-modal');
       showToast(
         isEdit ? 'Meal Updated' : 'Meal Created',
-        `${(data && data.name) || payload.name} saved successfully.`,
+        `${(savedMeal && savedMeal.name) || payload.name} saved successfully.`,
         'success'
       );
       await fetchMeals();
@@ -818,8 +898,10 @@
       onConfirm: async () => {
         try {
           await apiRequest(`/meals/${encodeURIComponent(mealId)}`, { method: 'DELETE' });
+          state.allMealsCache.delete(Number(mealId));
           state.cart = state.cart.filter((item) => Number(item.meal_id) !== Number(mealId));
           renderCart();
+          updateKpis();
           showToast('Meal Deleted', `"${mealName}" has been removed from the menu.`, 'success');
           await fetchMeals();
         } catch (err) {
@@ -1034,6 +1116,12 @@
       renderCart();
       renderMeals(state.meals);
 
+      if (state.unfilteredOrdersCount !== null) {
+        state.unfilteredOrdersCount += 1;
+      } else if (state.healthOrdersCount !== null) {
+        state.healthOrdersCount += 1;
+      }
+
       showToast(
         `Order ${orderId} Placed!`,
         `Server-calculated total: ${serverTotal} · Status: ${(data && data.status) || 'pending'}`,
@@ -1068,6 +1156,10 @@
     return qs ? `/orders?${qs}` : '/orders';
   }
 
+  function hasActiveOrderFilters() {
+    return Boolean(state.orderFilters.status || state.orderFilters.customer_email.trim());
+  }
+
   async function fetchOrders() {
     const path = buildOrdersQueryPath();
     dom.ordersEndpointPreview.textContent = path;
@@ -1077,6 +1169,9 @@
       const { data } = await apiRequest(path);
       const orders = extractArrayPayload(data, 'orders');
       state.orders = orders;
+      if (!hasActiveOrderFilters()) {
+        state.unfilteredOrdersCount = orders.length;
+      }
       renderOrders(orders);
       updateKpis();
     } catch (err) {
@@ -1135,6 +1230,14 @@
         const safeId = escapeHtml(order.order_id);
         const statusVal = String(order.status || 'pending').toLowerCase();
         const isCancelled = statusVal === 'cancelled';
+        const isCompleted = statusVal === 'completed';
+        const cancelDisabled = isCancelled || isCompleted;
+        const cancelTitle = isCancelled
+          ? 'Order is already cancelled'
+          : isCompleted
+            ? 'Completed orders cannot be cancelled'
+            : 'Cancel this order';
+        const lockedTitle = 'Cancelled orders cannot be modified';
         const customer = order.customer || {};
         const addr = order.delivery_address || {};
         const items = Array.isArray(order.items) ? order.items : [];
@@ -1186,17 +1289,33 @@
             <div class="order-card-footer">
               <div class="status-update-group">
                 <label class="sr-only" for="status-select-${safeId}">Update status for Order #${safeId}</label>
-                <select id="status-select-${safeId}" data-role="order-status-select">
+                <select
+                  id="status-select-${safeId}"
+                  data-role="order-status-select"
+                  ${isCancelled ? `disabled title="${lockedTitle}"` : ''}
+                >
                   <option value="pending" ${statusVal === 'pending' ? 'selected' : ''}>Pending</option>
                   <option value="processing" ${statusVal === 'processing' ? 'selected' : ''}>Processing</option>
                   <option value="completed" ${statusVal === 'completed' ? 'selected' : ''}>Completed</option>
                   <option value="cancelled" ${statusVal === 'cancelled' ? 'selected' : ''}>Cancelled</option>
                 </select>
-                <button type="button" class="btn btn-sm btn-primary" data-order-action="update-status" data-order-id="${safeId}">
+                <button
+                  type="button"
+                  class="btn btn-sm btn-primary"
+                  data-order-action="update-status"
+                  data-order-id="${safeId}"
+                  ${isCancelled ? `disabled title="${lockedTitle}"` : ''}
+                >
                   Update
                 </button>
               </div>
-              <button type="button" class="btn btn-sm btn-outline" data-order-action="edit-order" data-order-id="${safeId}">
+              <button
+                type="button"
+                class="btn btn-sm btn-outline"
+                data-order-action="edit-order"
+                data-order-id="${safeId}"
+                ${isCancelled ? `disabled title="${lockedTitle}"` : ''}
+              >
                 Edit Details
               </button>
               <button
@@ -1204,7 +1323,7 @@
                 class="btn btn-sm btn-danger-outline"
                 data-order-action="cancel-order"
                 data-order-id="${safeId}"
-                ${isCancelled ? 'disabled title="Order is already cancelled"' : ''}
+                ${cancelDisabled ? `disabled title="${cancelTitle}"` : `title="${cancelTitle}"`}
               >
                 ${isCancelled ? 'Cancelled' : 'Cancel Order'}
               </button>
@@ -1216,6 +1335,12 @@
   }
 
   async function updateOrderStatus(orderId, newStatus) {
+    const existing = state.orders.find((o) => String(o.order_id) === String(orderId));
+    if (existing && String(existing.status || '').toLowerCase() === 'cancelled') {
+      showToast('Order Locked', 'Cancelled orders cannot be modified.', 'info');
+      return;
+    }
+
     try {
       const { data } = await apiRequest(`/orders/${encodeURIComponent(orderId)}`, {
         method: 'PUT',
@@ -1230,12 +1355,102 @@
     }
   }
 
-  function openEditOrderModal(orderId) {
-    const order = state.orders.find((o) => String(o.order_id) === String(orderId));
-    if (!order) return;
-
+  function clearOrderEditErrors() {
     dom.orderEditError.hidden = true;
     dom.orderEditError.textContent = '';
+    [
+      [dom.editCustName, 'err-edit-cust-name'],
+      [dom.editCustEmail, 'err-edit-cust-email'],
+      [dom.editCustPhone, 'err-edit-cust-phone'],
+      [dom.editAddrStreet, 'err-edit-addr-street'],
+      [dom.editAddrCity, 'err-edit-addr-city'],
+      [dom.editAddrState, 'err-edit-addr-state'],
+    ].forEach(([input, errId]) => {
+      input.removeAttribute('aria-invalid');
+      const errEl = document.getElementById(errId);
+      if (errEl) errEl.textContent = '';
+    });
+  }
+
+  function validateOrderEditForm() {
+    clearOrderEditErrors();
+    let valid = true;
+
+    const status = dom.editOrderStatus.value;
+    const payment_method = dom.editOrderPayment.value;
+    const name = dom.editCustName.value.trim();
+    const email = dom.editCustEmail.value.trim();
+    const phone = dom.editCustPhone.value.trim();
+    const street = dom.editAddrStreet.value.trim();
+    const city = dom.editAddrCity.value.trim();
+    const stateVal = dom.editAddrState.value.trim();
+
+    if (!name) {
+      setFieldError(dom.editCustName, 'err-edit-cust-name', 'Customer name cannot be empty.');
+      valid = false;
+    }
+    if (!isValidEmail(email)) {
+      setFieldError(dom.editCustEmail, 'err-edit-cust-email', 'Enter a valid email address.');
+      valid = false;
+    }
+    if (phone.length < 7) {
+      setFieldError(dom.editCustPhone, 'err-edit-cust-phone', 'Enter a valid phone number.');
+      valid = false;
+    }
+    if (!street) {
+      setFieldError(dom.editAddrStreet, 'err-edit-addr-street', 'Street address is required.');
+      valid = false;
+    }
+    if (!city) {
+      setFieldError(dom.editAddrCity, 'err-edit-addr-city', 'City is required.');
+      valid = false;
+    }
+    if (!stateVal) {
+      setFieldError(dom.editAddrState, 'err-edit-addr-state', 'State is required.');
+      valid = false;
+    }
+
+    return {
+      valid,
+      payload: {
+        status,
+        payment_method,
+        customer: { name, email, phone },
+        delivery_address: { street, city, state: stateVal },
+      },
+    };
+  }
+
+  async function openEditOrderModal(orderId) {
+    let order = null;
+    try {
+      const { data } = await apiRequest(`/orders/${encodeURIComponent(orderId)}`);
+      if (data && data.order_id !== undefined) {
+        order = data;
+      }
+    } catch (err) {
+      if (err.status === 404) {
+        showToast('Order Not Found', err.message, 'error');
+        await fetchOrders();
+        return;
+      }
+      order = state.orders.find((o) => String(o.order_id) === String(orderId));
+      if (order) {
+        showToast('Using Cached Order', 'Could not refresh order from server; editing cached values.', 'info');
+      } else {
+        showToast('Could Not Load Order', err.message, 'error');
+        return;
+      }
+    }
+
+    if (!order) return;
+    if (String(order.status || '').toLowerCase() === 'cancelled') {
+      showToast('Order Locked', 'Cancelled orders cannot be modified.', 'info');
+      await fetchOrders();
+      return;
+    }
+
+    clearOrderEditErrors();
     dom.editOrderId.value = String(order.order_id);
     dom.orderModalTitle.textContent = `Edit Order #${order.order_id}`;
 
@@ -1258,27 +1473,14 @@
 
   async function handleOrderEditSubmit(event) {
     event.preventDefault();
-    const orderId = dom.editOrderId.value.trim();
-    const payload = {
-      status: dom.editOrderStatus.value,
-      payment_method: dom.editOrderPayment.value,
-      customer: {
-        name: dom.editCustName.value.trim(),
-        email: dom.editCustEmail.value.trim(),
-        phone: dom.editCustPhone.value.trim(),
-      },
-      delivery_address: {
-        street: dom.editAddrStreet.value.trim(),
-        city: dom.editAddrCity.value.trim(),
-        state: dom.editAddrState.value.trim(),
-      },
-    };
-
-    if (!payload.customer.name || !isValidEmail(payload.customer.email)) {
-      dom.orderEditError.textContent = 'Customer name and a valid email address are required.';
+    const { valid, payload } = validateOrderEditForm();
+    if (!valid) {
+      dom.orderEditError.textContent = 'Please fix the highlighted fields before saving.';
       dom.orderEditError.hidden = false;
       return;
     }
+
+    const orderId = dom.editOrderId.value.trim();
 
     dom.btnSaveOrder.disabled = true;
     dom.btnSaveOrder.textContent = 'Saving…';
@@ -1328,10 +1530,22 @@
   }
 
   function updateKpis() {
-    dom.kpiTotalMeals.textContent = String(state.meals.length);
-    const availableCount = state.meals.filter((m) => Boolean(m.is_available)).length;
-    dom.kpiAvailableMeals.textContent = String(availableCount);
-    dom.kpiTotalOrders.textContent = String(state.orders.length);
+    // Always display unfiltered kitchen totals in the Hero KPI cards
+    const cachedMeals = Array.from(state.allMealsCache.values());
+    const useCache = state.hasLoadedUnfilteredMeals || cachedMeals.length > 0;
+    const totalMeals = useCache
+      ? cachedMeals.length
+      : (state.healthMealsCount !== null ? state.healthMealsCount : state.meals.length);
+    const availableMeals = useCache
+      ? cachedMeals.filter((m) => Boolean(m.is_available)).length
+      : state.meals.filter((m) => Boolean(m.is_available)).length;
+    const totalOrders = state.unfilteredOrdersCount !== null
+      ? state.unfilteredOrdersCount
+      : (state.healthOrdersCount !== null ? state.healthOrdersCount : state.orders.length);
+
+    dom.kpiTotalMeals.textContent = String(totalMeals);
+    dom.kpiAvailableMeals.textContent = String(availableMeals);
+    dom.kpiTotalOrders.textContent = String(totalOrders);
   }
 
   /* ------------------------------------------------------------------------
@@ -1361,18 +1575,18 @@
       column: 'category',
       type: 'VARCHAR(100)',
       constraints: ['NOT NULL'],
-      description: 'Inventory category (Rice, Noodles, Beverages, Electronics, etc.).',
+      description: 'Inventory category (Rice & Grains, Noodles, Beverages, Electronics, etc.).',
     },
     {
       column: 'price',
-      type: 'DECIMAL(10,2)',
-      constraints: ['NOT NULL', 'CHECK (price >= 0)'],
+      type: 'DECIMAL(10, 2)',
+      constraints: ['NOT NULL', 'CHECK (price > 0)'],
       description: 'Unit retail price in Nigerian Naira (₦).',
     },
     {
       column: 'quantity',
       type: 'INT',
-      constraints: ['NOT NULL', 'DEFAULT 0'],
+      constraints: ['NOT NULL', 'DEFAULT 0', 'CHECK (quantity >= 0)'],
       description: 'Current available stock count in store.',
     },
     {
@@ -1383,18 +1597,23 @@
     },
   ];
 
-  const CREATE_DDL_SQL = `-- 1. Create and select the NaijaMart database
+  const CREATE_DDL_SQL = `-- 1.1 Create the naijamart_db database
 CREATE DATABASE IF NOT EXISTS naijamart_db;
+
+-- 1.2 Select the naijamart_db database
 USE naijamart_db;
 
--- 2. Create the standalone products inventory table
-CREATE TABLE IF NOT EXISTS products (
+-- 2.1 Reset products table for clean re-runs
+DROP TABLE IF EXISTS products;
+
+-- 2.2 Create the products table
+CREATE TABLE products (
     id INT AUTO_INCREMENT PRIMARY KEY,
     name VARCHAR(100) NOT NULL UNIQUE,
     description TEXT NOT NULL,
     category VARCHAR(100) NOT NULL,
-    price DECIMAL(10,2) NOT NULL CHECK (price >= 0),
-    quantity INT NOT NULL DEFAULT 0,
+    price DECIMAL(10, 2) NOT NULL CHECK (price > 0),
+    quantity INT NOT NULL DEFAULT 0 CHECK (quantity >= 0),
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );`;
 
@@ -1402,109 +1621,127 @@ CREATE TABLE IF NOT EXISTS products (
     {
       id: 1,
       name: 'Mama Gold Parboiled Rice (50kg)',
-      description: 'Premium stone-free long grain Nigerian parboiled rice, 50kg bag.',
-      category: 'Rice',
-      price: 78500.00,
-      quantity: 18,
+      description: 'Premium Nigerian long-grain parboiled rice in a 50kg family-size bag.',
+      category: 'Rice & Grains',
+      price: 82500.00,
+      quantity: 15,
       created_at: '2026-11-10 09:15:00',
     },
     {
       id: 2,
       name: 'Ofada Local Brown Rice (5kg)',
-      description: 'Aromatic Ogun State unpolished Ofada rice, clean and sorted.',
-      category: 'Rice',
-      price: 11500.00,
-      quantity: 7,
+      description: 'Unpolished aromatic Ogun State Ofada brown rice, stone-free 5kg pack.',
+      category: 'Rice & Grains',
+      price: 12500.00,
+      quantity: 8,
       created_at: '2026-11-10 09:22:00',
     },
     {
       id: 3,
-      name: 'Indomie Chicken Flavour Carton (40x70g)',
-      description: 'Full family carton of 40 packs of Indomie Instant Noodles Chicken.',
+      name: 'Indomie Chicken Noodles (Carton of 40)',
+      description: 'Full carton of 40 packs of 70g Indomie Chicken flavour instant noodles.',
       category: 'Noodles',
-      price: 12800.00,
-      quantity: 42,
+      price: 9800.00,
+      quantity: 35,
       created_at: '2026-11-11 10:05:00',
     },
     {
       id: 4,
-      name: 'Milo Activ-Go Chocolate Tin (900g)',
-      description: 'Nestle Milo nutritious chocolate malt beverage family refill tin.',
+      name: 'Peak Evaporated Milk (Pack of 6 Tins)',
+      description: 'Half-dozen pack of creamy Peak full-cream evaporated milk 160g tins.',
       category: 'Beverages',
-      price: 8950.00,
-      quantity: 25,
+      price: 6500.00,
+      quantity: 24,
       created_at: '2026-11-11 11:30:00',
     },
     {
       id: 5,
-      name: 'Peak Full Cream Milk Tin (400g)',
-      description: 'Rich evaporated full cream powdered milk fortified with vitamins.',
+      name: 'Nestle Milo Chocolate Drink (800g)',
+      description: 'Nutritious Activ-Go chocolate malt beverage refill pouch for hot or cold drinks.',
       category: 'Beverages',
-      price: 4650.00,
-      quantity: 8,
+      price: 7400.00,
+      quantity: 18,
       created_at: '2026-11-12 08:45:00',
     },
     {
       id: 6,
-      name: 'Binatone 16-Inch Standing Fan',
-      description: 'High-efficiency 3-speed silent oscillating standing fan with copper motor.',
-      category: 'Electronics',
-      price: 46500.00,
-      quantity: 5,
-      created_at: '2026-11-12 13:10:00',
+      name: 'Nestle Golden Morn Maize Cereal (900g)',
+      description: 'Wholesome Nigerian maize and soya breakfast cereal fortified with iron.',
+      category: 'Beverages',
+      price: 3600.00,
+      quantity: 22,
+      created_at: '2026-11-12 09:30:00',
     },
     {
       id: 7,
-      name: 'Oraimo 20000mAh Power Bank',
-      description: 'Fast-charging dual USB & Type-C portable power bank with LED display.',
+      name: 'Binatone 16-Inch Standing Fan',
+      description: 'Durable 3-speed oscillating standing fan with quiet copper motor and sturdy base.',
       category: 'Electronics',
-      price: 22000.00,
-      quantity: 14,
-      created_at: '2026-11-13 14:20:00',
+      price: 38000.00,
+      quantity: 6,
+      created_at: '2026-11-12 13:10:00',
     },
     {
       id: 8,
-      name: 'Sunlight 2-in-1 Washing Powder (2kg)',
-      description: 'Spring sensation laundry detergent powder for bright, fresh clothes.',
-      category: 'Household Items',
-      price: 4200.00,
-      quantity: 36,
-      created_at: '2026-11-14 09:00:00',
+      name: 'Qasa Rechargeable LED Lamp',
+      description: 'High-brightness rechargeable lantern with USB phone charging port and solar input.',
+      category: 'Electronics',
+      price: 14500.00,
+      quantity: 9,
+      created_at: '2026-11-13 14:20:00',
     },
     {
       id: 9,
-      name: 'Morning Fresh Dishwashing Liquid (1L)',
-      description: 'Concentrated lemon grease-cutting dishwashing liquid bottle.',
-      category: 'Household Items',
-      price: 2350.00,
-      quantity: 6,
-      created_at: '2026-11-14 15:40:00',
+      name: 'Binatone 1.7L Electric Kettle',
+      description: 'Fast-boil cordless stainless steel electric kettle with auto shut-off protection.',
+      category: 'Electronics',
+      price: 18500.00,
+      quantity: 5,
+      created_at: '2026-11-13 16:00:00',
     },
     {
       id: 10,
-      name: "Devon King's Vegetable Cooking Oil (5L)",
-      description: 'Cholesterol-free pure vegetable cooking oil keg for everyday frying.',
+      name: "Devon King's Vegetable Oil (5L)",
+      description: 'Cholesterol-free pure refined vegetable cooking oil in a 5-litre jerrycan.',
       category: 'Cooking Oil',
-      price: 16800.00,
-      quantity: 29,
-      created_at: '2026-11-15 10:12:00',
+      price: 16200.00,
+      quantity: 20,
+      created_at: '2026-11-14 09:00:00',
     },
     {
       id: 11,
-      name: 'Minimie Chin Chin Jar (900g)',
-      description: 'Crunchy golden Nigerian baked snack in resealable family jar.',
-      category: 'Snacks',
-      price: 3400.00,
-      quantity: 54,
-      created_at: '2026-11-15 16:05:00',
+      name: 'Morning Fresh Dishwashing Liquid (700ml)',
+      description: 'Super-concentrated original lemon grease-cutting liquid dishwashing detergent.',
+      category: 'Household Items',
+      price: 2400.00,
+      quantity: 45,
+      created_at: '2026-11-14 15:40:00',
     },
     {
       id: 12,
-      name: 'Gala Beef Sausage Roll Pack (12pcs)',
-      description: 'Classic Nigerian on-the-go beef sausage roll value pack of 12.',
+      name: 'Hypo Disinfectant Bleach (3.5L)',
+      description: 'Multi-purpose sodium hypochlorite laundry stain remover and surface disinfectant.',
+      category: 'Household Items',
+      price: 1950.00,
+      quantity: 40,
+      created_at: '2026-11-15 10:12:00',
+    },
+    {
+      id: 13,
+      name: 'Gala Beef Sausage Roll (Pack of 12)',
+      description: 'Classic Nigerian savoury beef-filled pastry sausage rolls in a value pack of 12.',
       category: 'Snacks',
-      price: 3100.00,
-      quantity: 19,
+      price: 2800.00,
+      quantity: 50,
+      created_at: '2026-11-15 16:05:00',
+    },
+    {
+      id: 14,
+      name: 'Crispy Nigerian Plantain Chips (Pack of 5)',
+      description: 'Lightly salted crunchy ripe plantain chips sealed for lasting freshness.',
+      category: 'Snacks',
+      price: 1500.00,
+      quantity: 7,
       created_at: '2026-11-16 11:25:00',
     },
   ];
@@ -1541,14 +1778,14 @@ CREATE TABLE IF NOT EXISTS products (
       group: '1–3. Database, Table & Seed',
       verb: 'INSERT',
       verbClass: 'verb-ddl',
-      title: 'Insert 12 Nigerian market products',
-      note: 'Section 3: Populates >= 10 realistic products spanning Rice, Noodles, Beverages, Electronics, Household, Cooking Oil & Snacks.',
+      title: 'Insert 14 Nigerian market products',
+      note: 'Section 3: Seeds 14 realistic Nigerian market products across 7 categories (Rice & Grains, Noodles, Beverages, Electronics, Cooking Oil, Household Items & Snacks).',
       getSql: () => {
         const valueLines = SEED_PRODUCTS.map(
           (p) =>
-            `    ('${p.name.replace(/'/g, "''")}', '${p.description.replace(/'/g, "''")}', '${p.category}', ${p.price.toFixed(2)}, ${p.quantity})`
+            `    ('${sqlEscape(p.name)}', '${sqlEscape(p.description)}', '${sqlEscape(p.category)}', ${p.price.toFixed(2)}, ${p.quantity})`
         ).join(',\n');
-        return `-- 3. Insert 12 Nigerian market products into products\nINSERT INTO products (name, description, category, price, quantity)\nVALUES\n${valueLines};`;
+        return `-- 3.1 Seed 14 realistic Nigerian market products\nINSERT INTO products (name, description, category, price, quantity)\nVALUES\n${valueLines};`;
       },
       execute: (rows) => ({
         columns: ALL_COLUMNS,
@@ -1597,7 +1834,7 @@ CREATE TABLE IF NOT EXISTS products (
       title: '3. Filter by product category',
       note: 'Section 4.3: Use the category selector above to test any category in WHERE category = ...',
       getSql: () =>
-        `-- 4.3 Retrieve products belonging to a particular category\nSELECT * FROM products\nWHERE category = '${sqlState.selectedCategory.replace(/'/g, "''")}';`,
+        `-- 4.3 Retrieve products belonging to a particular category (${sqlState.selectedCategory})\nSELECT * FROM products\nWHERE category = '${sqlEscape(sqlState.selectedCategory)}';`,
       execute: (rows) => {
         const filtered = rows.filter((r) => r.category === sqlState.selectedCategory);
         return {
@@ -1726,16 +1963,16 @@ CREATE TABLE IF NOT EXISTS products (
       verb: 'UPDATE',
       verbClass: 'verb-update',
       title: '1. Update price of product #1',
-      note: 'Section 6.1: Updates Mama Gold Parboiled Rice (50kg) price using WHERE id = 1. Click "Apply Mutation" to preview live!',
+      note: 'Section 6.1: Updates Mama Gold Parboiled Rice (50kg) price from ₦82,500.00 to ₦85,000.00 using WHERE id = 1. Click "Apply Mutation" to preview live!',
       isMutation: true,
       getSql: () =>
-        '-- 6.1 Update the price of a particular product (always use WHERE)\nUPDATE products\nSET price = 82000.00\nWHERE id = 1;',
+        '-- 6.1 Update the price of a particular product (Mama Gold Parboiled Rice 50kg)\nUPDATE products\nSET price = 85000.00\nWHERE id = 1;\n\n-- Verify 6.1 price update\nSELECT id, name, price\nFROM products\nWHERE id = 1;',
       applyMutation: () => {
         const target = sqlState.products.find((p) => p.id === 1);
         if (!target) return '0 rows affected (id = 1 not found)';
-        target.price = 82000.00;
+        target.price = 85000.00;
         sqlState.highlightedIds = new Set([1]);
-        return '1 row updated: id = 1 price → ₦82,000.00';
+        return '1 row updated: id = 1 price → ₦85,000.00';
       },
       execute: (rows) => ({
         columns: ALL_COLUMNS,
@@ -1749,23 +1986,23 @@ CREATE TABLE IF NOT EXISTS products (
       group: '6. Update Records (UPDATE + WHERE)',
       verb: 'UPDATE',
       verbClass: 'verb-update',
-      title: '2. Update stock quantity of product #5',
-      note: 'Section 6.2: Restocks Peak Full Cream Milk Tin (400g) from 8 to 30 using WHERE id = 5.',
+      title: '2. Update stock quantity of product #9',
+      note: 'Section 6.2: Restocks Binatone 1.7L Electric Kettle from 5 to 25 using WHERE id = 9.',
       isMutation: true,
       getSql: () =>
-        '-- 6.2 Update the quantity of a product (always use WHERE)\nUPDATE products\nSET quantity = 30\nWHERE id = 5;',
+        '-- 6.2 Update the quantity of a product (Restock Binatone 1.7L Electric Kettle)\nUPDATE products\nSET quantity = 25\nWHERE id = 9;\n\n-- Verify 6.2 quantity update\nSELECT id, name, quantity\nFROM products\nWHERE id = 9;',
       applyMutation: () => {
-        const target = sqlState.products.find((p) => p.id === 5);
-        if (!target) return '0 rows affected (id = 5 not found)';
-        target.quantity = 30;
-        sqlState.highlightedIds = new Set([5]);
-        return '1 row updated: id = 5 quantity → 30';
+        const target = sqlState.products.find((p) => p.id === 9);
+        if (!target) return '0 rows affected (id = 9 not found)';
+        target.quantity = 25;
+        sqlState.highlightedIds = new Set([9]);
+        return '1 row updated: id = 9 quantity → 25';
       },
       execute: (rows) => ({
         columns: ALL_COLUMNS,
         rows,
         execSummary: sqlState.lastMutationNotice || 'Ready · Click Apply Mutation to simulate UPDATE',
-        resultMeta: 'Target row: id = 5 (Peak Full Cream Milk Tin 400g)',
+        resultMeta: 'Target row: id = 9 (Binatone 1.7L Electric Kettle)',
       }),
     },
     {
@@ -1773,23 +2010,23 @@ CREATE TABLE IF NOT EXISTS products (
       group: '6. Update Records (UPDATE + WHERE)',
       verb: 'UPDATE',
       verbClass: 'verb-update',
-      title: '3. Change category of product #11',
-      note: 'Section 6.3: Reclassifies Minimie Chin Chin Jar (900g) to Confectionery & Snacks using WHERE id = 11.',
+      title: '3. Change category of product #6',
+      note: 'Section 6.3: Reclassifies Nestle Golden Morn Maize Cereal (900g) to Breakfast & Cereals using WHERE id = 6.',
       isMutation: true,
       getSql: () =>
-        "-- 6.3 Change the category of a particular product (always use WHERE)\nUPDATE products\nSET category = 'Confectionery & Snacks'\nWHERE id = 11;",
+        "-- 6.3 Change the category of a particular product (Nestle Golden Morn Maize Cereal)\nUPDATE products\nSET category = 'Breakfast & Cereals'\nWHERE id = 6;\n\n-- Verify 6.3 category update\nSELECT id, name, category\nFROM products\nWHERE id = 6;",
       applyMutation: () => {
-        const target = sqlState.products.find((p) => p.id === 11);
-        if (!target) return '0 rows affected (id = 11 not found)';
-        target.category = 'Confectionery & Snacks';
-        sqlState.highlightedIds = new Set([11]);
-        return "1 row updated: id = 11 category → 'Confectionery & Snacks'";
+        const target = sqlState.products.find((p) => p.id === 6);
+        if (!target) return '0 rows affected (id = 6 not found)';
+        target.category = 'Breakfast & Cereals';
+        sqlState.highlightedIds = new Set([6]);
+        return "1 row updated: id = 6 category → 'Breakfast & Cereals'";
       },
       execute: (rows) => ({
         columns: ALL_COLUMNS,
         rows,
         execSummary: sqlState.lastMutationNotice || 'Ready · Click Apply Mutation to simulate UPDATE',
-        resultMeta: 'Target row: id = 11 (Minimie Chin Chin Jar 900g)',
+        resultMeta: 'Target row: id = 6 (Nestle Golden Morn Maize Cereal 900g)',
       }),
     },
 
@@ -1799,25 +2036,25 @@ CREATE TABLE IF NOT EXISTS products (
       group: '7. Delete & Verify (DELETE + WHERE)',
       verb: 'DELETE',
       verbClass: 'verb-delete',
-      title: '1. Delete product by ID (id = 12)',
-      note: 'Section 7.1: Safely removes a single product using WHERE id = 12 (Gala Beef Sausage Roll Pack).',
+      title: '1. Delete product by ID (id = 14)',
+      note: 'Section 7.1: Safely removes a single product using WHERE id = 14 (Crispy Nigerian Plantain Chips).',
       isMutation: true,
       getSql: () =>
-        '-- 7.1 Delete a particular product using its ID (always use WHERE)\nDELETE FROM products\nWHERE id = 12;',
+        '-- 7.1 Delete a particular product using its ID (Crispy Nigerian Plantain Chips)\nDELETE FROM products\nWHERE id = 14;',
       applyMutation: () => {
         const before = sqlState.products.length;
-        sqlState.products = sqlState.products.filter((p) => p.id !== 12);
+        sqlState.products = sqlState.products.filter((p) => p.id !== 14);
         sqlState.highlightedIds = new Set();
         const removed = before - sqlState.products.length;
         return removed > 0
-          ? '1 row deleted: id = 12 removed from products'
-          : '0 rows deleted (id = 12 already removed — click Reset Sandbox Dataset)';
+          ? '1 row deleted: id = 14 removed from products'
+          : '0 rows deleted (id = 14 already removed — click Reset Sandbox Dataset)';
       },
       execute: (rows) => ({
         columns: ALL_COLUMNS,
         rows,
         execSummary: sqlState.lastMutationNotice || 'Ready · Click Apply Mutation to simulate DELETE',
-        resultMeta: 'Target row: id = 12 (Gala Beef Sausage Roll Pack)',
+        resultMeta: 'Target row: id = 14 (Crispy Nigerian Plantain Chips Pack of 5)',
       }),
     },
     {
@@ -1826,20 +2063,20 @@ CREATE TABLE IF NOT EXISTS products (
       verb: 'VERIFY',
       verbClass: 'verb-select',
       title: '2. Verify deletion (SELECT all)',
-      note: 'Section 7.2: Retrieves all remaining products to confirm id = 12 no longer exists in products.',
+      note: 'Section 7.2: Retrieves all remaining products to confirm id = 14 no longer exists in products.',
       getSql: () =>
         '-- 7.2 Retrieve all products to verify that the product has been deleted\nSELECT * FROM products;',
       execute: (rows) => {
-        const hasId12 = rows.some((r) => r.id === 12);
+        const hasId14 = rows.some((r) => r.id === 14);
         return {
           columns: ALL_COLUMNS,
           rows,
-          execSummary: hasId12
-            ? `${rows.length} rows (id = 12 still present — run DELETE first)`
-            : `${rows.length} rows · Verified: id = 12 deleted`,
-          resultMeta: hasId12
+          execSummary: hasId14
+            ? `${rows.length} rows (id = 14 still present — run DELETE first)`
+            : `${rows.length} rows · Verified: id = 14 deleted`,
+          resultMeta: hasId14
             ? 'Run query 7.1 (Apply Mutation) then re-verify here'
-            : 'Confirmed: product #12 is no longer in naijamart_db.products',
+            : 'Confirmed: product #14 is no longer in naijamart_db.products',
         };
       },
     },
@@ -1984,12 +2221,48 @@ CREATE TABLE IF NOT EXISTS products (
     renderSqlKpis();
   }
 
+  function syncSqlCategoryOptions() {
+    const distinctCategories = [];
+    const seen = new Set();
+    // Prioritize 'Beverages' first if present so default query 4.3 matches naijamart_inventory.sql
+    sqlState.products.forEach((p) => {
+      if (p.category && !seen.has(p.category)) {
+        seen.add(p.category);
+        distinctCategories.push(p.category);
+      }
+    });
+    if (seen.has('Beverages')) {
+      const idx = distinctCategories.indexOf('Beverages');
+      if (idx > 0) {
+        distinctCategories.splice(idx, 1);
+        distinctCategories.unshift('Beverages');
+      }
+    }
+
+    const previousSelection = sqlState.selectedCategory;
+    dom.sqlCategorySelect.innerHTML = '';
+    distinctCategories.forEach((cat) => {
+      const opt = document.createElement('option');
+      opt.value = cat;
+      opt.textContent = cat;
+      dom.sqlCategorySelect.appendChild(opt);
+    });
+
+    if (seen.has(previousSelection)) {
+      sqlState.selectedCategory = previousSelection;
+    } else if (distinctCategories.length > 0) {
+      sqlState.selectedCategory = distinctCategories[0];
+    }
+    dom.sqlCategorySelect.value = sqlState.selectedCategory;
+  }
+
   function resetSqlSandbox() {
     sqlState.products = SEED_PRODUCTS.map((p) => ({ ...p }));
     sqlState.highlightedIds = new Set();
     sqlState.lastMutationNotice = '';
+    syncSqlCategoryOptions();
     renderActiveSqlQuery();
-    showToast('Sandbox Reset', 'NaijaMart preview dataset restored to all 12 original records.', 'info');
+    showToast('Sandbox Reset', 'NaijaMart preview dataset restored to all 14 original records.', 'info');
   }
 
   /* ------------------------------------------------------------------------
@@ -2131,8 +2404,15 @@ CREATE TABLE IF NOT EXISTS products (
       }
     });
 
-    // Order edit modal form submit
+    // Order edit modal form submit & live error clearing
     dom.orderEditForm.addEventListener('submit', handleOrderEditSubmit);
+    dom.orderEditForm.addEventListener('input', (e) => {
+      if (e.target.getAttribute('aria-invalid') === 'true') {
+        e.target.removeAttribute('aria-invalid');
+        const errSpan = e.target.parentElement && e.target.parentElement.querySelector('.field-error');
+        if (errSpan) errSpan.textContent = '';
+      }
+    });
 
     // Orders filters
     dom.orderStatusFilter.addEventListener('change', () => {
@@ -2193,10 +2473,37 @@ CREATE TABLE IF NOT EXISTS products (
       });
     });
 
-    // Keyboard Escape to close active modal
+    // Keyboard Escape to close active modal + Tab/Shift+Tab focus trap
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && state.activeModalId) {
+      if (!state.activeModalId) return;
+
+      if (e.key === 'Escape') {
         closeModal(state.activeModalId);
+        return;
+      }
+
+      if (e.key === 'Tab') {
+        const modalEl = document.getElementById(state.activeModalId);
+        if (!modalEl) return;
+        const focusable = Array.from(
+          modalEl.querySelectorAll(
+            'button:not(:disabled), [href], input:not([type="hidden"]):not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((el) => el.offsetParent !== null);
+
+        if (!focusable.length) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+
+        if (e.shiftKey) {
+          if (document.activeElement === first || !modalEl.contains(document.activeElement)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (document.activeElement === last || !modalEl.contains(document.activeElement)) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     });
 
@@ -2223,6 +2530,7 @@ CREATE TABLE IF NOT EXISTS products (
       if (!queryDef || typeof queryDef.applyMutation !== 'function') return;
       const summary = queryDef.applyMutation();
       sqlState.lastMutationNotice = summary;
+      syncSqlCategoryOptions();
       renderActiveSqlQuery();
       showToast('SQL Sandbox Updated', summary, 'success');
     });
@@ -2267,6 +2575,7 @@ CREATE TABLE IF NOT EXISTS products (
 
     // Initialize standalone NaijaMart SQL Explorer
     renderSqlSchema();
+    syncSqlCategoryOptions();
     renderSqlQueryCatalog();
     renderActiveSqlQuery();
 

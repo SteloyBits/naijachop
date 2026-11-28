@@ -311,7 +311,7 @@ p {
   font-size: 0.8rem;
   color: var(--ink-900);
   width: 190px;
-  outline: none;
+  outline: 2px solid transparent;
 }
 
 .health-pill {
@@ -868,7 +868,7 @@ p {
 .field input:focus,
 .field select:focus,
 .field textarea:focus {
-  outline: none;
+  outline: 2px solid transparent;
   border-color: var(--palm-700);
   box-shadow: 0 0 0 3px rgba(15, 81, 50, 0.14);
 }

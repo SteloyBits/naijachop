@@ -141,7 +141,7 @@ def list_meals(
     """Retrieve all meals with optional filtering by category, availability, and name search."""
     results = store.get_all_meals()
 
-    if category is not None:
+    if category is not None and category.strip():
         normalized_category = category.strip().lower()
         results = [
             meal
@@ -152,7 +152,7 @@ def list_meals(
     if is_available is not None:
         results = [meal for meal in results if meal["is_available"] is is_available]
 
-    if search is not None:
+    if search is not None and search.strip():
         normalized_search = search.strip().lower()
         results = [
             meal for meal in results if normalized_search in meal["name"].lower()
@@ -237,7 +237,7 @@ def list_orders(
             order for order in results if order["status"] == order_status.value
         ]
 
-    if customer_email is not None:
+    if customer_email is not None and customer_email.strip():
         normalized_email = customer_email.strip().lower()
         results = [
             order
@@ -291,6 +291,12 @@ def update_order(order_id: int, payload: OrderUpdate) -> dict:
             detail=f"Order with ID {order_id} was not found.",
         )
 
+    if existing_order["status"] == OrderStatus.CANCELLED.value:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Order with ID {order_id} is cancelled and cannot be updated.",
+        )
+
     updates: dict = {}
     if "customer" in payload.model_fields_set and payload.customer is not None:
         updates["customer"] = payload.customer.model_dump()
@@ -321,12 +327,26 @@ def update_order(order_id: int, payload: OrderUpdate) -> dict:
 @app.delete("/orders/{order_id}", response_model=OrderCancelResponse, tags=["Orders"])
 def cancel_order(order_id: int) -> dict:
     """Cancel an existing order by updating its status to 'cancelled'."""
-    cancelled_order = store.cancel_order(order_id)
-    if cancelled_order is None:
+    existing_order = store.get_order_by_id(order_id)
+    if existing_order is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Order with ID {order_id} was not found.",
         )
+
+    if existing_order["status"] == OrderStatus.CANCELLED.value:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Order with ID {order_id} is already cancelled.",
+        )
+
+    if existing_order["status"] == OrderStatus.COMPLETED.value:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Order with ID {order_id} is completed and cannot be cancelled.",
+        )
+
+    cancelled_order = store.cancel_order(order_id)
     return {
         "message": "Order cancelled successfully",
         "order": cancelled_order,

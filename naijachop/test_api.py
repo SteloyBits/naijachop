@@ -64,7 +64,7 @@ def test_health_endpoint() -> None:
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "healthy"
-    assert data["meals_count"] == 8
+    assert data["meals_count"] == 10
     assert data["orders_count"] == 0
 
 
@@ -80,17 +80,24 @@ def test_cors_headers_enabled() -> None:
 
 
 def test_list_meals_seeded_and_filters() -> None:
-    # All seeded meals
+    # All seeded meals (4 local, 2 continental, 2 snacks, 2 drinks)
     res_all = client.get("/meals")
     assert res_all.status_code == 200
     all_meals = res_all.json()
-    assert len(all_meals) == 8
+    assert len(all_meals) == 10
 
     # Category filter (case-insensitive)
     res_local = client.get("/meals", params={"category": "LOCAL"})
     assert res_local.status_code == 200
     assert len(res_local.json()) == 4
     assert all(m["category"] == "local" for m in res_local.json())
+
+    # Drinks category filter (seeded Nigerian drinks)
+    res_drinks = client.get("/meals", params={"category": "drinks"})
+    assert res_drinks.status_code == 200
+    drinks = res_drinks.json()
+    assert len(drinks) == 2
+    assert {m["id"] for m in drinks} == {9, 10}
 
     # Availability filter
     res_unavailable = client.get("/meals", params={"is_available": False})
@@ -102,7 +109,7 @@ def test_list_meals_seeded_and_filters() -> None:
 
     res_available = client.get("/meals", params={"is_available": True})
     assert res_available.status_code == 200
-    assert len(res_available.json()) == 7
+    assert len(res_available.json()) == 9
 
     # Search filter (case-insensitive substring)
     res_search = client.get("/meals", params={"search": "jollof"})
@@ -145,14 +152,14 @@ def test_create_meal_success_and_unique_ids() -> None:
     res = client.post("/meals", json=payload)
     assert res.status_code == 201
     created = res.json()
-    assert created["id"] == 9
+    assert created["id"] == 11
     assert created["name"] == "Pepper Soup & Agidi"
     assert created["description"] == "Spicy catfish pepper soup served with wrapped agidi."
     assert created["price"] == 4800.5
     assert created["is_available"] is True
 
-    # Delete ID 9 and create another meal -> ID must still increment uniquely (10)
-    del_res = client.delete("/meals/9")
+    # Delete ID 11 and create another meal -> ID must still increment uniquely (12)
+    del_res = client.delete("/meals/11")
     assert del_res.status_code == 200
 
     res2 = client.post(
@@ -166,7 +173,7 @@ def test_create_meal_success_and_unique_ids() -> None:
         },
     )
     assert res2.status_code == 201
-    assert res2.json()["id"] == 10
+    assert res2.json()["id"] == 12
     assert res2.json()["is_available"] is False
 
 
@@ -312,6 +319,20 @@ def test_create_order_rejects_nonexistent_meal() -> None:
             }
         },
         {
+            "customer": {
+                "name": "Ngozi Eze",
+                "email": "ngozi@example.com",
+                "phone": "12345",
+            }
+        },
+        {
+            "customer": {
+                "name": "Ngozi Eze",
+                "email": "ngozi@example.com",
+                "phone": "  123456  ",
+            }
+        },
+        {
             "delivery_address": {
                 "street": "",
                 "city": "Abuja",
@@ -447,3 +468,178 @@ def test_cancel_order_sets_status_cancelled_without_deleting() -> None:
     # Cancelling non-existent order returns 404
     missing_res = client.delete("/orders/999")
     assert missing_res.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# D. Code Review Regression & Edge-Case Tests
+# ---------------------------------------------------------------------------
+
+
+def test_small_positive_prices_rounding_to_zero_rejected() -> None:
+    """Prices in (0, 0.005) must return 422 and never corrupt the in-memory store."""
+    post_res = client.post(
+        "/meals",
+        json={
+            "name": "Mini Puff-Puff",
+            "description": "Sweet golden fried dough bites.",
+            "price": 0.001,
+            "category": "snacks",
+            "is_available": True,
+        },
+    )
+    assert post_res.status_code == 422
+
+    put_res = client.put("/meals/1", json={"price": 0.004})
+    assert put_res.status_code == 422
+
+    # Store must remain intact and serializable
+    list_res = client.get("/meals")
+    assert list_res.status_code == 200
+    assert len(list_res.json()) == 10
+    assert list_res.json()[0]["price"] == 3500.0
+
+
+def test_blank_and_whitespace_query_params_treated_as_unset() -> None:
+    # Meals blank/whitespace query params
+    for params in [
+        {"category": ""},
+        {"category": "   "},
+        {"search": ""},
+        {"search": "   "},
+        {"category": "  ", "search": "  "},
+    ]:
+        res = client.get("/meals", params=params)
+        assert res.status_code == 200
+        assert len(res.json()) == 10
+
+    # Orders blank/whitespace customer_email query param
+    client.post("/orders", json=_sample_order_payload())
+    for params in [{"customer_email": ""}, {"customer_email": "   "}]:
+        res = client.get("/orders", params=params)
+        assert res.status_code == 200
+        assert len(res.json()) == 1
+
+
+def test_empty_put_payloads_rejected_with_422() -> None:
+    meal_res = client.put("/meals/1", json={})
+    assert meal_res.status_code == 422
+
+    client.post("/orders", json=_sample_order_payload())
+    order_res = client.put("/orders/1", json={})
+    assert order_res.status_code == 422
+
+
+def test_order_lifecycle_guards_for_cancelled_and_completed() -> None:
+    # Order 1: cancel once -> 200, cancel again -> 400, update -> 400
+    client.post("/orders", json=_sample_order_payload())
+    first_cancel = client.delete("/orders/1")
+    assert first_cancel.status_code == 200
+
+    second_cancel = client.delete("/orders/1")
+    assert second_cancel.status_code == 400
+    assert second_cancel.json()["detail"] == "Order with ID 1 is already cancelled."
+
+    update_cancelled = client.put("/orders/1", json={"status": "processing"})
+    assert update_cancelled.status_code == 400
+    assert (
+        update_cancelled.json()["detail"]
+        == "Order with ID 1 is cancelled and cannot be updated."
+    )
+
+    # Order 2: complete -> cancel must fail with 400
+    client.post("/orders", json=_sample_order_payload())
+    complete_res = client.put("/orders/2", json={"status": "completed"})
+    assert complete_res.status_code == 200
+
+    cancel_completed = client.delete("/orders/2")
+    assert cancel_completed.status_code == 400
+    assert (
+        cancel_completed.json()["detail"]
+        == "Order with ID 2 is completed and cannot be cancelled."
+    )
+
+
+def test_case_insensitive_order_status_in_update_and_query() -> None:
+    client.post("/orders", json=_sample_order_payload())
+
+    # Query pending with uppercase status
+    res_pending = client.get("/orders", params={"status": "PENDING"})
+    assert res_pending.status_code == 200
+    assert len(res_pending.json()) == 1
+    assert res_pending.json()[0]["order_id"] == 1
+
+    # Update with uppercase status
+    res_update = client.put("/orders/1", json={"status": "PROCESSING"})
+    assert res_update.status_code == 200
+    assert res_update.json()["status"] == "processing"
+
+    # Query with mixed-case status
+    res_query = client.get("/orders", params={"status": "Processing"})
+    assert res_query.status_code == 200
+    assert len(res_query.json()) == 1
+    assert res_query.json()[0]["order_id"] == 1
+
+
+def test_duplicate_meal_ids_consolidated_in_order_create_and_update() -> None:
+    # Create order with duplicate meal_id=1 entries
+    payload = _sample_order_payload(
+        items=[
+            {"meal_id": 1, "quantity": 2},
+            {"meal_id": 7, "quantity": 1},
+            {"meal_id": 1, "quantity": 3},
+        ]
+    )
+    res_create = client.post("/orders", json=payload)
+    assert res_create.status_code == 201
+    created = res_create.json()
+    assert created["items"] == [
+        {"meal_id": 1, "quantity": 5},
+        {"meal_id": 7, "quantity": 1},
+    ]
+    assert created["total_amount"] == 19300.0  # (3500 * 5) + (1800 * 1)
+
+    # Update order with duplicate meal_id=2 entries
+    res_update = client.put(
+        "/orders/1",
+        json={
+            "items": [
+                {"meal_id": 2, "quantity": 1},
+                {"meal_id": 2, "quantity": 2},
+            ]
+        },
+    )
+    assert res_update.status_code == 200
+    updated = res_update.json()
+    assert updated["items"] == [{"meal_id": 2, "quantity": 3}]
+    assert updated["total_amount"] == 13500.0  # 4500 * 3
+
+
+def test_orders_remain_readable_after_referenced_meal_is_deleted() -> None:
+    # Place an order referencing meal ID 1 and meal ID 7
+    create_res = client.post("/orders", json=_sample_order_payload())
+    assert create_res.status_code == 201
+    order_id = create_res.json()["order_id"]
+
+    # Delete meal ID 1 from the menu
+    del_res = client.delete("/meals/1")
+    assert del_res.status_code == 200
+
+    # Existing order remains readable via both GET /orders and GET /orders/{order_id}
+    list_res = client.get("/orders")
+    assert list_res.status_code == 200
+    assert len(list_res.json()) == 1
+    assert list_res.json()[0]["order_id"] == order_id
+    assert list_res.json()[0]["total_amount"] == 8800.0
+
+    get_res = client.get(f"/orders/{order_id}")
+    assert get_res.status_code == 200
+    assert get_res.json()["items"] == [
+        {"meal_id": 1, "quantity": 2},
+        {"meal_id": 7, "quantity": 1},
+    ]
+
+    # Updating non-item fields on that order still succeeds cleanly
+    status_res = client.put(f"/orders/{order_id}", json={"status": "processing"})
+    assert status_res.status_code == 200
+    assert status_res.json()["status"] == "processing"
+

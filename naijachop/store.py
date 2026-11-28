@@ -8,7 +8,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any, Optional
 
-# Pre-seeded realistic Nigerian menu across local, continental, and snacks categories.
+# Pre-seeded realistic Nigerian menu across local, continental, snacks, and drinks categories.
 # Includes 1 unavailable meal (ID 8) to demonstrate availability filtering and order validation.
 INITIAL_MEALS: list[dict[str, Any]] = [
     {
@@ -74,6 +74,22 @@ INITIAL_MEALS: list[dict[str, Any]] = [
         "price": 3200.0,
         "category": "snacks",
         "is_available": False,
+    },
+    {
+        "id": 9,
+        "name": "Chilled Zobo Hibiscus Drink",
+        "description": "Refreshing spiced hibiscus flower drink infused with fresh ginger, cloves, and pineapple juice.",
+        "price": 1200.0,
+        "category": "drinks",
+        "is_available": True,
+    },
+    {
+        "id": 10,
+        "name": "Lagos Classic Chapman Cocktail",
+        "description": "Sparkling Nigerian citrus mocktail blended with cucumber, orange slices, grenadine, and bitters.",
+        "price": 2000.0,
+        "category": "drinks",
+        "is_available": True,
     },
 ]
 

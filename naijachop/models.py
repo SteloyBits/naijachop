@@ -20,6 +20,7 @@ from pydantic import (
 # Reusable constrained string types (trimmed before length validation)
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 MealNameStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2)]
+PhoneStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=7)]
 
 
 def _reject_bool_for_number(value: object, field_label: str) -> object:
@@ -43,6 +44,16 @@ class OrderStatus(str, Enum):
     PROCESSING = "processing"
     COMPLETED = "completed"
     CANCELLED = "cancelled"
+
+    @classmethod
+    def _missing_(cls, value: object) -> Optional["OrderStatus"]:
+        """Allow case-insensitive status matching (e.g. 'PENDING', 'Processing')."""
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            for member in cls:
+                if member.value == normalized:
+                    return member
+        return None
 
 
 class PaymentMethod(str, Enum):
@@ -110,7 +121,10 @@ class MealBase(BaseModel):
     @classmethod
     def check_price_finite(cls, value: float) -> float:
         _validate_finite_float(value, "Price")
-        return round(value, 2)
+        rounded = round(value, 2)
+        if rounded <= 0:
+            raise ValueError("Price must be greater than zero (at least 0.01).")
+        return rounded
 
 
 class MealCreate(MealBase):
@@ -157,10 +171,15 @@ class MealUpdate(BaseModel):
         if value is None:
             return None
         _validate_finite_float(value, "Price")
-        return round(value, 2)
+        rounded = round(value, 2)
+        if rounded <= 0:
+            raise ValueError("Price must be greater than zero (at least 0.01).")
+        return rounded
 
     @model_validator(mode="after")
-    def reject_explicit_nulls(self) -> "MealUpdate":
+    def validate_update_fields(self) -> "MealUpdate":
+        if not self.model_fields_set:
+            raise ValueError("At least one field must be provided for update.")
         for field_name in self.model_fields_set:
             if getattr(self, field_name) is None:
                 raise ValueError(f"Field '{field_name}' cannot be null.")
@@ -200,9 +219,9 @@ class CustomerInfo(BaseModel):
         description="Valid email address of the customer.",
         examples=["adebayo@example.com"],
     )
-    phone: NonEmptyStr = Field(
+    phone: PhoneStr = Field(
         ...,
-        description="Customer phone number (must not be empty).",
+        description="Customer phone number (at least 7 non-whitespace characters).",
         examples=["+2348012345678"],
     )
 
@@ -261,6 +280,19 @@ class OrderedMeal(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+def _consolidate_order_items(items: list[OrderedMeal]) -> list[OrderedMeal]:
+    """Consolidate duplicate meal_id entries by summing quantities in order of first appearance."""
+    quantities_by_meal_id: dict[int, int] = {}
+    for item in items:
+        quantities_by_meal_id[item.meal_id] = (
+            quantities_by_meal_id.get(item.meal_id, 0) + item.quantity
+        )
+    return [
+        OrderedMeal(meal_id=meal_id, quantity=quantity)
+        for meal_id, quantity in quantities_by_meal_id.items()
+    ]
+
+
 class OrderCreate(BaseModel):
     """Request model for placing a new food order."""
 
@@ -276,6 +308,11 @@ class OrderCreate(BaseModel):
         description="Payment method (cash, bank transfer, card, pos).",
         examples=["bank transfer"],
     )
+
+    @field_validator("items")
+    @classmethod
+    def consolidate_duplicate_items(cls, value: list[OrderedMeal]) -> list[OrderedMeal]:
+        return _consolidate_order_items(value)
 
 
 class OrderUpdate(BaseModel):
@@ -303,8 +340,19 @@ class OrderUpdate(BaseModel):
         description="Updated order status (pending, processing, completed, cancelled).",
     )
 
+    @field_validator("items")
+    @classmethod
+    def consolidate_duplicate_items(
+        cls, value: Optional[list[OrderedMeal]]
+    ) -> Optional[list[OrderedMeal]]:
+        if value is None:
+            return None
+        return _consolidate_order_items(value)
+
     @model_validator(mode="after")
-    def reject_explicit_nulls(self) -> "OrderUpdate":
+    def validate_update_fields(self) -> "OrderUpdate":
+        if not self.model_fields_set:
+            raise ValueError("At least one field must be provided for update.")
         for field_name in self.model_fields_set:
             if getattr(self, field_name) is None:
                 raise ValueError(f"Field '{field_name}' cannot be null.")

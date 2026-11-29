@@ -1,23 +1,19 @@
-# Central bare repository and temporary team clones
-central-repo.git/
-.team/
-
 # Python
 __pycache__/
 *.py[cod]
-*$py.class
-.pytest_cache/
 .venv/
 venv/
-*.egg-info/
+.pytest_cache/
 
-# Node / Frontend
-node_modules/
-dist/
+# Local files
+fast-task.md
+mysql_task.md
+central-repo.git/
+.team/
 
-# OS & Editors
-.DS_Store
-Thumbs.db
+# Editor & OS
 .vscode/
 .idea/
+.DS_Store
+Thumbs.db
 *.log

@@ -1,353 +1,358 @@
-"""NaijaChop Food Ordering REST API built with FastAPI and in-memory storage."""
-
-from __future__ import annotations
-
 from typing import Optional
-
-from fastapi import FastAPI, HTTPException, Query, status
-from fastapi.middleware.cors import CORSMiddleware
-
-try:
-    from . import store
-    from .models import (
-        HealthResponse,
-        MealCreate,
-        MealDeleteResponse,
-        MealResponse,
-        MealUpdate,
-        OrderCancelResponse,
-        OrderCreate,
-        OrderedMeal,
-        OrderResponse,
-        OrderStatus,
-        OrderUpdate,
-        WelcomeResponse,
-    )
-except ImportError:
-    import store
-    from models import (
-        HealthResponse,
-        MealCreate,
-        MealDeleteResponse,
-        MealResponse,
-        MealUpdate,
-        OrderCancelResponse,
-        OrderCreate,
-        OrderedMeal,
-        OrderResponse,
-        OrderStatus,
-        OrderUpdate,
-        WelcomeResponse,
-    )
-
-API_TITLE = "NaijaChop Food Ordering API"
-API_VERSION = "1.0.0"
+from fastapi import FastAPI, HTTPException, Query
+from pydantic import BaseModel, EmailStr, Field
 
 app = FastAPI(
-    title=API_TITLE,
-    description=(
-        "REST API for **NaijaChop** to manage Nigerian & continental meals and "
-        "customer food orders using FastAPI, Pydantic v2 validation, and in-memory storage."
-    ),
-    version=API_VERSION,
-)
-
-# Enable CORS so web frontends can communicate seamlessly with the API
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    title="NaijaChop Food Ordering API",
+    description="A simple REST API for managing meals and customer orders at NaijaChop.",
+    version="1.0.0",
 )
 
 
-def _validate_items_and_compute_total(items: list[OrderedMeal]) -> float:
-    """Validate that every ordered meal exists and is available, then compute total cost."""
-    if not items:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="An order must contain at least one meal.",
-        )
+# Pydantic Models for Meals
 
-    total_amount = 0.0
-    for item in items:
-        meal = store.get_meal_by_id(item.meal_id)
-        if meal is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Meal with ID {item.meal_id} was not found.",
-            )
-        if not meal["is_available"]:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=(
-                    f"Meal '{meal['name']}' (ID {item.meal_id}) is currently unavailable "
-                    "and cannot be ordered."
-                ),
-            )
-        total_amount += meal["price"] * item.quantity
-
-    return round(total_amount, 2)
+class MealCreate(BaseModel):
+    name: str = Field(..., min_length=2, description="Name of the meal (at least 2 characters)")
+    description: str = Field(..., min_length=1, description="Short description of the meal")
+    price: float = Field(..., gt=0, description="Price of the meal in Naira (must be greater than 0)")
+    category: str = Field(..., min_length=1, description="Meal category e.g. local, continental, snacks, drinks")
+    is_available: bool = Field(default=True, description="Whether the meal is currently available")
 
 
-# ---------------------------------------------------------------------------
-# A. General Endpoints
-# ---------------------------------------------------------------------------
+class MealUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=2, description="Updated meal name")
+    description: Optional[str] = Field(default=None, min_length=1, description="Updated meal description")
+    price: Optional[float] = Field(default=None, gt=0, description="Updated meal price in Naira")
+    category: Optional[str] = Field(default=None, min_length=1, description="Updated meal category")
+    is_available: Optional[bool] = Field(default=None, description="Updated availability status")
 
 
-@app.get("/", response_model=WelcomeResponse, tags=["General"])
-def read_root() -> WelcomeResponse:
-    """Return a welcome message for the NaijaChop Food Ordering API."""
-    return WelcomeResponse(
-        message="Welcome to NaijaChop Food Ordering API! Fresh Nigerian & continental meals delivered fast.",
-        service=API_TITLE,
-        version=API_VERSION,
-        docs_url="/docs",
-    )
+class MealResponse(MealCreate):
+    id: int = Field(..., description="Unique identifier for the meal")
 
 
-@app.get("/health", response_model=HealthResponse, tags=["General"])
-def health_check() -> HealthResponse:
-    """Return the current operational status of the API."""
-    return HealthResponse(
-        status="healthy",
-        service=API_TITLE,
-        meals_count=len(store.meals_db),
-        orders_count=len(store.orders_db),
-    )
+# Pydantic Models for Orders
+
+class CustomerInfo(BaseModel):
+    name: str = Field(..., min_length=1, description="Full name of the customer")
+    email: EmailStr = Field(..., description="Valid email address of the customer")
+    phone: str = Field(..., min_length=7, description="Phone number of the customer")
 
 
-# ---------------------------------------------------------------------------
-# B. Meal Management Endpoints
-# ---------------------------------------------------------------------------
+class DeliveryAddress(BaseModel):
+    street: str = Field(..., min_length=1, description="Street address for delivery")
+    city: str = Field(..., min_length=1, description="City for delivery")
+    state: str = Field(..., min_length=1, description="State for delivery")
 
 
-@app.get("/meals", response_model=list[MealResponse], tags=["Meals"])
-def list_meals(
-    category: Optional[str] = Query(
-        default=None,
-        description="Filter meals by category (case-insensitive, e.g. local, continental, snacks).",
-    ),
-    is_available: Optional[bool] = Query(
-        default=None,
-        description="Filter meals by availability (true or false).",
-    ),
-    search: Optional[str] = Query(
-        default=None,
-        description="Search meals by name (case-insensitive substring match).",
-    ),
-) -> list[dict]:
-    """Retrieve all meals with optional filtering by category, availability, and name search."""
-    results = store.get_all_meals()
+class OrderedMeal(BaseModel):
+    meal_id: int = Field(..., gt=0, description="ID of the selected meal")
+    quantity: int = Field(..., gt=0, description="Number of portions ordered (must be greater than 0)")
 
-    if category is not None and category.strip():
-        normalized_category = category.strip().lower()
-        results = [
-            meal
-            for meal in results
-            if meal["category"].strip().lower() == normalized_category
-        ]
+
+class OrderCreate(BaseModel):
+    customer: CustomerInfo = Field(..., description="Customer details")
+    delivery_address: DeliveryAddress = Field(..., description="Customer delivery address")
+    items: list[OrderedMeal] = Field(..., min_length=1, description="List of meals included in the order")
+    payment_method: str = Field(..., min_length=1, description="Payment method e.g. cash, bank transfer, card")
+
+
+class OrderUpdate(BaseModel):
+    customer: Optional[CustomerInfo] = Field(default=None, description="Updated customer details")
+    delivery_address: Optional[DeliveryAddress] = Field(default=None, description="Updated delivery address")
+    items: Optional[list[OrderedMeal]] = Field(default=None, min_length=1, description="Updated list of ordered meals")
+    payment_method: Optional[str] = Field(default=None, min_length=1, description="Updated payment method")
+    status: Optional[str] = Field(default=None, description="Order status: pending, processing, completed, or cancelled")
+
+
+class OrderResponse(BaseModel):
+    order_id: int = Field(..., description="Unique identifier for the order")
+    customer: CustomerInfo = Field(..., description="Customer details")
+    delivery_address: DeliveryAddress = Field(..., description="Customer delivery address")
+    items: list[OrderedMeal] = Field(..., description="List of meals included in the order")
+    total_amount: float = Field(..., description="Total cost of the order in Naira")
+    payment_method: str = Field(..., description="Payment method for the order")
+    status: str = Field(default="pending", description="Current status of the order")
+
+
+# In-Memory Storage (Python lists and dictionaries)
+
+meals = [
+    {
+        "id": 1,
+        "name": "Jollof Rice & Grilled Chicken",
+        "description": "Smoky Nigerian party jollof rice served with grilled chicken and fried plantain.",
+        "price": 3500.0,
+        "category": "local",
+        "is_available": True,
+    },
+    {
+        "id": 2,
+        "name": "Pounded Yam & Egusi Soup",
+        "description": "Smooth pounded yam paired with melon seed soup and assorted beef.",
+        "price": 4500.0,
+        "category": "local",
+        "is_available": True,
+    },
+    {
+        "id": 3,
+        "name": "Ofada Rice & Ayamase Sauce",
+        "description": "Local brown rice topped with spicy green pepper sauce and boiled egg.",
+        "price": 4200.0,
+        "category": "local",
+        "is_available": True,
+    },
+    {
+        "id": 4,
+        "name": "Creamy Chicken Alfredo Pasta",
+        "description": "Pasta tossed in creamy parmesan sauce with grilled chicken strips.",
+        "price": 5500.0,
+        "category": "continental",
+        "is_available": True,
+    },
+    {
+        "id": 5,
+        "name": "Nigerian Meat Pie & Zobo Combo",
+        "description": "Golden meat pie stuffed with spiced minced beef paired with chilled zobo.",
+        "price": 1800.0,
+        "category": "snacks",
+        "is_available": True,
+    },
+    {
+        "id": 6,
+        "name": "Peppered Suya Platter",
+        "description": "Flame-grilled spicy beef suya dusted with yaji spice and fresh onions.",
+        "price": 3200.0,
+        "category": "snacks",
+        "is_available": False,
+    },
+]
+
+orders = []
+
+next_meal_id = 7
+next_order_id = 1
+
+VALID_STATUSES = ["pending", "processing", "completed", "cancelled"]
+
+
+# General Endpoints
+
+@app.get("/")
+def read_root():
+    return {
+        "message": "Welcome to NaijaChop Food Ordering API!",
+        "docs": "/docs",
+    }
+
+
+@app.get("/health")
+def health_check():
+    return {
+        "status": "healthy",
+        "total_meals": len(meals),
+        "total_orders": len(orders),
+    }
+
+
+# Meal Management Endpoints
+
+@app.get("/meals", response_model=list[MealResponse])
+def get_meals(
+    category: Optional[str] = Query(default=None, description="Filter meals by category"),
+    is_available: Optional[bool] = Query(default=None, description="Filter meals by availability"),
+    search: Optional[str] = Query(default=None, description="Search meals by name"),
+):
+    results = meals
+
+    if category is not None:
+        results = [m for m in results if m["category"].lower() == category.lower()]
 
     if is_available is not None:
-        results = [meal for meal in results if meal["is_available"] is is_available]
+        results = [m for m in results if m["is_available"] == is_available]
 
-    if search is not None and search.strip():
-        normalized_search = search.strip().lower()
+    if search is not None:
+        results = [m for m in results if search.lower() in m["name"].lower()]
+
+    return results
+
+
+@app.get("/meals/{meal_id}", response_model=MealResponse)
+def get_meal(meal_id: int):
+    for meal in meals:
+        if meal["id"] == meal_id:
+            return meal
+    raise HTTPException(status_code=404, detail=f"Meal with ID {meal_id} not found")
+
+
+@app.post("/meals", response_model=MealResponse, status_code=201)
+def create_meal(meal: MealCreate):
+    global next_meal_id
+    new_meal = {
+        "id": next_meal_id,
+        "name": meal.name,
+        "description": meal.description,
+        "price": meal.price,
+        "category": meal.category,
+        "is_available": meal.is_available,
+    }
+    meals.append(new_meal)
+    next_meal_id += 1
+    return new_meal
+
+
+@app.put("/meals/{meal_id}", response_model=MealResponse)
+def update_meal(meal_id: int, meal_update: MealUpdate):
+    for meal in meals:
+        if meal["id"] == meal_id:
+            updates = meal_update.model_dump(exclude_unset=True)
+            for key, value in updates.items():
+                if value is not None:
+                    meal[key] = value
+            return meal
+    raise HTTPException(status_code=404, detail=f"Meal with ID {meal_id} not found")
+
+
+@app.delete("/meals/{meal_id}")
+def delete_meal(meal_id: int):
+    for index, meal in enumerate(meals):
+        if meal["id"] == meal_id:
+            deleted_meal = meals.pop(index)
+            return {
+                "message": "Meal deleted successfully",
+                "meal": deleted_meal,
+            }
+    raise HTTPException(status_code=404, detail=f"Meal with ID {meal_id} not found")
+
+
+# Order Management Endpoints
+
+@app.get("/orders", response_model=list[OrderResponse])
+def get_orders(
+    status: Optional[str] = Query(default=None, description="Filter orders by status"),
+    customer_email: Optional[str] = Query(default=None, description="Filter orders by customer email"),
+):
+    results = orders
+
+    if status is not None:
+        results = [o for o in results if o["status"].lower() == status.lower()]
+
+    if customer_email is not None:
         results = [
-            meal for meal in results if normalized_search in meal["name"].lower()
+            o for o in results if o["customer"]["email"].lower() == customer_email.lower()
         ]
 
     return results
 
 
-@app.get("/meals/{meal_id}", response_model=MealResponse, tags=["Meals"])
-def get_meal(meal_id: int) -> dict:
-    """Retrieve a specific meal by its unique ID."""
-    meal = store.get_meal_by_id(meal_id)
-    if meal is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Meal with ID {meal_id} was not found.",
-        )
-    return meal
+@app.get("/orders/{order_id}", response_model=OrderResponse)
+def get_order(order_id: int):
+    for order in orders:
+        if order["order_id"] == order_id:
+            return order
+    raise HTTPException(status_code=404, detail=f"Order with ID {order_id} not found")
 
 
-@app.post(
-    "/meals",
-    response_model=MealResponse,
-    status_code=status.HTTP_201_CREATED,
-    tags=["Meals"],
-)
-def create_meal(payload: MealCreate) -> dict:
-    """Add a new meal to the NaijaChop menu."""
-    return store.create_meal(payload.model_dump())
+@app.post("/orders", response_model=OrderResponse, status_code=201)
+def create_order(order: OrderCreate):
+    global next_order_id
 
+    total_amount = 0.0
+    for item in order.items:
+        found_meal = None
+        for meal in meals:
+            if meal["id"] == item.meal_id:
+                found_meal = meal
+                break
 
-@app.put("/meals/{meal_id}", response_model=MealResponse, tags=["Meals"])
-def update_meal(meal_id: int, payload: MealUpdate) -> dict:
-    """Update an existing meal's details."""
-    updates = payload.model_dump(exclude_unset=True)
-    updated_meal = store.update_meal(meal_id, updates)
-    if updated_meal is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Meal with ID {meal_id} was not found.",
-        )
-    return updated_meal
+        if found_meal is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Meal with ID {item.meal_id} not found",
+            )
 
+        if not found_meal["is_available"]:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Meal '{found_meal['name']}' is currently unavailable",
+            )
 
-@app.delete("/meals/{meal_id}", response_model=MealDeleteResponse, tags=["Meals"])
-def delete_meal(meal_id: int) -> dict:
-    """Delete a meal from the menu."""
-    deleted_meal = store.delete_meal(meal_id)
-    if deleted_meal is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Meal with ID {meal_id} was not found.",
-        )
-    return {
-        "message": "Meal deleted successfully",
-        "meal": deleted_meal,
+        total_amount += found_meal["price"] * item.quantity
+
+    new_order = {
+        "order_id": next_order_id,
+        "customer": order.customer.model_dump(),
+        "delivery_address": order.delivery_address.model_dump(),
+        "items": [item.model_dump() for item in order.items],
+        "total_amount": round(total_amount, 2),
+        "payment_method": order.payment_method,
+        "status": "pending",
     }
+    orders.append(new_order)
+    next_order_id += 1
+    return new_order
 
 
-# ---------------------------------------------------------------------------
-# C. Order Management Endpoints
-# ---------------------------------------------------------------------------
+@app.put("/orders/{order_id}", response_model=OrderResponse)
+def update_order(order_id: int, order_update: OrderUpdate):
+    for order in orders:
+        if order["order_id"] == order_id:
+            if order_update.customer is not None:
+                order["customer"] = order_update.customer.model_dump()
+
+            if order_update.delivery_address is not None:
+                order["delivery_address"] = order_update.delivery_address.model_dump()
+
+            if order_update.items is not None:
+                total_amount = 0.0
+                for item in order_update.items:
+                    found_meal = None
+                    for meal in meals:
+                        if meal["id"] == item.meal_id:
+                            found_meal = meal
+                            break
+
+                    if found_meal is None:
+                        raise HTTPException(
+                            status_code=404,
+                            detail=f"Meal with ID {item.meal_id} not found",
+                        )
+
+                    if not found_meal["is_available"]:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Meal '{found_meal['name']}' is currently unavailable",
+                        )
+
+                    total_amount += found_meal["price"] * item.quantity
+
+                order["items"] = [item.model_dump() for item in order_update.items]
+                order["total_amount"] = round(total_amount, 2)
+
+            if order_update.payment_method is not None:
+                order["payment_method"] = order_update.payment_method
+
+            if order_update.status is not None:
+                normalized_status = order_update.status.lower()
+                if normalized_status not in VALID_STATUSES:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Invalid status. Must be one of: {', '.join(VALID_STATUSES)}",
+                    )
+                order["status"] = normalized_status
+
+            return order
+
+    raise HTTPException(status_code=404, detail=f"Order with ID {order_id} not found")
 
 
-@app.get("/orders", response_model=list[OrderResponse], tags=["Orders"])
-def list_orders(
-    order_status: Optional[OrderStatus] = Query(
-        default=None,
-        alias="status",
-        description="Filter orders by current status (pending, processing, completed, cancelled).",
-    ),
-    customer_email: Optional[str] = Query(
-        default=None,
-        description="Filter orders belonging to a particular customer email (case-insensitive).",
-    ),
-) -> list[dict]:
-    """Retrieve all customer orders with optional status and customer_email filters."""
-    results = store.get_all_orders()
-
-    if order_status is not None:
-        results = [
-            order for order in results if order["status"] == order_status.value
-        ]
-
-    if customer_email is not None and customer_email.strip():
-        normalized_email = customer_email.strip().lower()
-        results = [
-            order
-            for order in results
-            if order["customer"]["email"].strip().lower() == normalized_email
-        ]
-
-    return results
-
-
-@app.get("/orders/{order_id}", response_model=OrderResponse, tags=["Orders"])
-def get_order(order_id: int) -> dict:
-    """Retrieve a specific customer order by its unique ID."""
-    order = store.get_order_by_id(order_id)
-    if order is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Order with ID {order_id} was not found.",
-        )
-    return order
-
-
-@app.post(
-    "/orders",
-    response_model=OrderResponse,
-    status_code=status.HTTP_201_CREATED,
-    tags=["Orders"],
-)
-def create_order(payload: OrderCreate) -> dict:
-    """Place a new food order with automatic meal validation and total calculation."""
-    total_amount = _validate_items_and_compute_total(payload.items)
-
-    order_record = {
-        "customer": payload.customer.model_dump(),
-        "delivery_address": payload.delivery_address.model_dump(),
-        "items": [item.model_dump() for item in payload.items],
-        "total_amount": total_amount,
-        "payment_method": payload.payment_method.value,
-        "status": OrderStatus.PENDING.value,
-    }
-    return store.create_order(order_record)
-
-
-@app.put("/orders/{order_id}", response_model=OrderResponse, tags=["Orders"])
-def update_order(order_id: int, payload: OrderUpdate) -> dict:
-    """Update an existing order (customer info, address, items, payment method, or status)."""
-    existing_order = store.get_order_by_id(order_id)
-    if existing_order is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Order with ID {order_id} was not found.",
-        )
-
-    if existing_order["status"] == OrderStatus.CANCELLED.value:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Order with ID {order_id} is cancelled and cannot be updated.",
-        )
-
-    updates: dict = {}
-    if "customer" in payload.model_fields_set and payload.customer is not None:
-        updates["customer"] = payload.customer.model_dump()
-
-    if (
-        "delivery_address" in payload.model_fields_set
-        and payload.delivery_address is not None
-    ):
-        updates["delivery_address"] = payload.delivery_address.model_dump()
-
-    if "items" in payload.model_fields_set and payload.items is not None:
-        updates["total_amount"] = _validate_items_and_compute_total(payload.items)
-        updates["items"] = [item.model_dump() for item in payload.items]
-
-    if (
-        "payment_method" in payload.model_fields_set
-        and payload.payment_method is not None
-    ):
-        updates["payment_method"] = payload.payment_method.value
-
-    if "status" in payload.model_fields_set and payload.status is not None:
-        updates["status"] = payload.status.value
-
-    updated_order = store.update_order(order_id, updates)
-    return updated_order
-
-
-@app.delete("/orders/{order_id}", response_model=OrderCancelResponse, tags=["Orders"])
-def cancel_order(order_id: int) -> dict:
-    """Cancel an existing order by updating its status to 'cancelled'."""
-    existing_order = store.get_order_by_id(order_id)
-    if existing_order is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Order with ID {order_id} was not found.",
-        )
-
-    if existing_order["status"] == OrderStatus.CANCELLED.value:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Order with ID {order_id} is already cancelled.",
-        )
-
-    if existing_order["status"] == OrderStatus.COMPLETED.value:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Order with ID {order_id} is completed and cannot be cancelled.",
-        )
-
-    cancelled_order = store.cancel_order(order_id)
-    return {
-        "message": "Order cancelled successfully",
-        "order": cancelled_order,
-    }
+@app.delete("/orders/{order_id}")
+def cancel_order(order_id: int):
+    for order in orders:
+        if order["order_id"] == order_id:
+            order["status"] = "cancelled"
+            return {
+                "message": "Order cancelled successfully",
+                "order": order,
+            }
+    raise HTTPException(status_code=404, detail=f"Order with ID {order_id} not found")

@@ -24,3 +24,9 @@ Or from the MySQL command line:
 ```sql
 SOURCE naijamart/naijamart_inventory.sql;
 ```
+## Workbench Screenshots
+![Create Database](./Screenshot_2.png)
+![Create Table](./Screenshot_6.png)
+![Insert Values](./Screenshot_8.png)
+![Update Value](./Screenshot_13.png)
+![Delete Value](./Screenshot_11.png)

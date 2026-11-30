@@ -17,6 +17,8 @@ uvicorn main:app --reload
 
 Once it starts, you can test the endpoints at `http://127.0.0.1:8000/docs`.
 
+![Swagger UI](./naijachop/Screenshot%20(7).png)
+
 ## NaijaMart (MySQL)
 
 The SQL file is in `naijamart/naijamart_inventory.sql`. Check `naijamart/README.md` for how to run it in MySQL.

@@ -25,8 +25,8 @@ Or from the MySQL command line:
 SOURCE naijamart/naijamart_inventory.sql;
 ```
 ## Workbench Screenshots
-![Create Database](./Screenshot_2.png)
-![Create Table](./Screenshot_6.png)
-![Insert Values](./Screenshot_8.png)
-![Update Value](./Screenshot_13.png)
-![Delete Value](./Screenshot_11.png)
+![Create Database](./screenshots/Screenshot_2.png)
+![Create Table](./screenshots/Screenshot_6.png)
+![Insert Values](./screenshots/Screenshot_8.png)
+![Update Value](./screenshots/Screenshot_13.png)
+![Delete Value](./screenshots/Screenshot_11.png)

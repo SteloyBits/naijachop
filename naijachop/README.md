@@ -14,10 +14,10 @@ Then open `http://127.0.0.1:8000/docs` in your browser to test the endpoints in 
 ## Swagger UI Test Screenshots
 
 Viewing the Swagger UI home page with the general and meal endpoints.
-![Swagger UI all endpoints](Screenshot%20%287%29.png)
+![Swagger UI all endpoints](screenshots/Screenshot%20%287%29.png)
 
 Testing `GET /meals` to fetch all available meals from memory (200 OK).
-![GET /meals response](Screenshot%20%286%29.png)
+![GET /meals response](screenshots/Screenshot%20%286%29.png)
 
 Entering `meal_id = 5` in `GET /meals/{meal_id}` to fetch a specific meal.
 ![GET /meals/{meal_id} request](Screenshot%20%285%29.png)
